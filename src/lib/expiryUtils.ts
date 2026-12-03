@@ -1,5 +1,10 @@
 import { Medicine, MedicineBatch } from "@/types";
 
+export type DispensableBatch = Pick<
+  MedicineBatch,
+  "batchNumber" | "expiryDate" | "stock"
+>;
+
 export type ExpiryStatus = "expired" | "critical" | "warning" | "good";
 
 export interface BatchAnalysis {
@@ -89,9 +94,9 @@ export function formatExpiryDate(expiryDate: string): string {
  * If all batches are expired, returns undefined unless allowExpired is true.
  */
 export function getEarliestDispensingBatch(
-  batches?: MedicineBatch[],
+  batches?: DispensableBatch[],
   allowExpired = false
-): MedicineBatch | undefined {
+): DispensableBatch | undefined {
   if (!batches || batches.length === 0) return undefined;
 
   const validBatches = batches.filter((b) => {

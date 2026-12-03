@@ -1,1035 +1,1037 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { Medicine, DosageForm } from "@/types";
-import { medicineRepository } from "@/repositories/medicineRepository";
-import { formatCurrency } from "@/lib/utils";
+import React, { useEffect, useMemo, useState } from "react";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useForm } from "react-hook-form";
+import * as z from "zod";
 import {
-  getBatchAnalysis,
-  getEarliestDispensingBatch,
-  getDaysRemaining,
-  formatExpiryDate,
-} from "@/lib/expiryUtils";
-import {
-  Search,
-  Plus,
-  Eye,
-  Edit2,
-  Filter,
-  Check,
-  X,
-  ChevronLeft,
-  ChevronRight,
-  Pill,
-  PackagePlus,
+  AlertCircle,
   AlertTriangle,
-  PackageX,
+  Check,
   Clock,
+  Eye,
+  Filter,
+  Layers,
+  PackagePlus,
+  PackageX,
+  Pencil,
+  Pill,
+  Plus,
+  RefreshCw,
+  Search,
   Sparkles,
+  Trash2,
+  Upload,
+  X,
 } from "lucide-react";
-import { MedicineModal } from "@/components/medicines/MedicineModal";
-import { MedicineDetailModal } from "@/components/medicines/MedicineDetailModal";
-import { Modal } from "@/components/shared/Modal";
 
-const allDosageForms: (DosageForm | "All")[] = [
-  "All",
-  "Tablet",
-  "Capsule",
-  "Syrup",
-  "Chewable Tablet",
-  "Cream",
-  "Injection",
-  "Inhaler",
+import {
+  useCreateMedicine,
+  useDeleteMedicine,
+  useGetMedicines,
+  useMedicineKpis,
+  useMedicineMeta,
+  useRestockMedicine,
+  useToggleMedicineStatus,
+  useUpdateMedicine,
+} from "@/hooks/medicines";
+import { BatchManagementModal } from "@/components/medicines/BatchManagementModal";
+import { BulkRestockModal } from "@/components/medicines/BulkRestockModal";
+import { BulkUploadModal } from "@/components/medicines/BulkUploadModal";
+import { MedicineDetailModal } from "@/components/medicines/MedicineDetailModal";
+import { MedicineModal, type MedicineFormData } from "@/components/medicines/MedicineModal";
+import { DataTable } from "@/components/shared/DataTable";
+import { DeleteConfirmModal } from "@/components/shared/DeleteConfirmModal";
+import { FormField } from "@/components/shared/FormField";
+import { LoadingSpinner } from "@/components/shared/LoadingSpinner";
+import { Modal } from "@/components/shared/Modal";
+import { PageHeader } from "@/components/shared/PageHeader";
+import { Pagination } from "@/components/shared/Pagination";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { TableCell, TableRow } from "@/components/ui/table";
+import type {
+  Medicine,
+  MedicineDetail,
+  MedicineListItem,
+  MedicinesQuery,
+} from "@/types";
+import { isApiError } from "@/lib/apiErrors";
+import { getBatchAnalysis } from "@/lib/expiryUtils";
+import { cn, formatCurrency } from "@/lib/utils";
+
+const PAGE_SIZE = 10;
+
+type StockFilter = NonNullable<MedicinesQuery["stockFilter"]>;
+
+const STOCK_OPTIONS: { value: StockFilter; label: string }[] = [
+  { value: "all", label: "All Medicines" },
+  { value: "low", label: "Low Stock Only" },
+  { value: "expiring", label: "Expiring Soon (<90d)" },
+  { value: "expired", label: "Expired Batches Only" },
+  { value: "out", label: "Out of Stock Only" },
 ];
 
-const ITEMS_PER_PAGE = 8;
+const KPI_TONES = {
+  slate: "border-emerald-500 ring-2 ring-emerald-500/10",
+  amber: "border-amber-500 ring-2 ring-amber-500/10",
+  orange: "border-orange-500 ring-2 ring-orange-500/10",
+  red: "border-red-500 ring-2 ring-red-500/10",
+  rose: "border-rose-500 ring-2 ring-rose-500/10",
+} as const;
+
+const COLUMNS = [
+  { key: "medicine", label: "Medicine & Strength" },
+  { key: "generic", label: "Generic Name" },
+  { key: "form", label: "Form" },
+  { key: "expiry", label: "Earliest Expiry" },
+  { key: "manufacturer", label: "Manufacturer" },
+  { key: "price", label: "Selling Price", className: "text-right" },
+  { key: "stock", label: "Stock Level", className: "text-center" },
+  { key: "status", label: "Status", className: "text-center" },
+  { key: "actions", label: "Actions", className: "text-right" },
+];
+
+const restockSchema = z.object({
+  quantity: z.number().int().min(1, "Quantity must be at least 1"),
+  batchNumber: z.string().trim().min(1, "Batch number is required"),
+  expiryDate: z.string().min(1, "Expiry date is required"),
+  mfgDate: z.string().optional(),
+});
+
+type RestockFormData = z.infer<typeof restockSchema>;
+
+function resolveError(error: unknown, fallback: string): string {
+  return isApiError(error) ? error.message : fallback;
+}
 
 function generateBatchNumber(manufacturer: string): string {
-  const prefix = manufacturer.toLowerCase().includes("beximco")
+  const name = manufacturer.toLowerCase();
+  const prefix = name.includes("beximco")
     ? "BX"
-    : manufacturer.toLowerCase().includes("square")
-    ? "SQ"
-    : manufacturer.toLowerCase().includes("renata")
-    ? "REN"
-    : "BT";
-  const yearSuffix = new Date().getFullYear().toString().slice(-2);
-  const randomSuffix = Math.floor(100 + Math.random() * 900);
-  return `${prefix}-${yearSuffix}${randomSuffix}`;
+    : name.includes("square")
+      ? "SQ"
+      : name.includes("renata")
+        ? "REN"
+        : "BT";
+  const year = new Date().getFullYear().toString().slice(-2);
+  const suffix = Math.floor(100 + Math.random() * 900);
+  return `${prefix}-${year}${suffix}`;
+}
+
+function defaultExpiryDate(): string {
+  const date = new Date();
+  date.setFullYear(date.getFullYear() + 2);
+  return date.toISOString().split("T")[0];
+}
+
+function formatDate(value?: string | null): string {
+  if (!value) return "—";
+  return new Date(value).toLocaleDateString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function toMedicine(detail: MedicineDetail): Medicine {
+  const batches = [...detail.batches].sort(
+    (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime(),
+  );
+
+  return {
+    ...detail,
+    earliestExpiryDate: batches[0]?.expiryDate ?? null,
+    totalBatchesCount: detail.batches.length,
+  };
+}
+
+interface KpiCardProps {
+  label: string;
+  value: number | string;
+  hint: string;
+  icon: React.ReactNode;
+  active: boolean;
+  tone: keyof typeof KPI_TONES;
+  valueClassName: string;
+  onClick: () => void;
+}
+
+function KpiCard({
+  label,
+  value,
+  hint,
+  icon,
+  active,
+  tone,
+  valueClassName,
+  onClick,
+}: KpiCardProps) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={active} className="text-left">
+      <Card
+        className={cn(
+          "p-3.5 transition-all hover:shadow-xs",
+          active ? KPI_TONES[tone] : "border-slate-200 hover:border-slate-300",
+        )}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            {label}
+          </span>
+          {icon}
+        </div>
+        <p className={cn("mt-1 font-mono text-2xl font-bold", valueClassName)}>
+          {value}
+        </p>
+        <span className="text-[11px] text-slate-400">{hint}</span>
+      </Card>
+    </button>
+  );
+}
+
+interface MedicineRowProps {
+  medicine: MedicineListItem;
+  isToggling: boolean;
+  isDeleting: boolean;
+  onView: (medicine: MedicineListItem) => void;
+  onEdit: (medicine: MedicineListItem) => void;
+  onRestock: (medicine: MedicineListItem) => void;
+  onDelete: (medicine: MedicineListItem) => void;
+  onToggleStatus: (medicine: MedicineListItem) => void;
+}
+
+function MedicineRow({
+  medicine,
+  isToggling,
+  isDeleting,
+  onView,
+  onEdit,
+  onRestock,
+  onDelete,
+  onToggleStatus,
+}: MedicineRowProps) {
+  const isOut = medicine.currentStock <= 0;
+  const isLow =
+    medicine.currentStock > 0 && medicine.currentStock <= medicine.minStockAlert;
+  const analysis = medicine.earliestExpiryDate
+    ? getBatchAnalysis(medicine.earliestExpiryDate)
+    : null;
+
+  return (
+    <TableRow>
+      <TableCell>
+        <div className="font-bold text-slate-900">{medicine.name}</div>
+        <div className="text-[11px] font-mono text-slate-500">
+          {medicine.strength} • {medicine.shelfLocation || "Rack N/A"}
+        </div>
+      </TableCell>
+      <TableCell className="max-w-[170px] truncate text-slate-600">
+        {medicine.genericName}
+      </TableCell>
+      <TableCell>
+        <Badge variant="secondary" className="text-[10px]">
+          {medicine.dosageForm}
+        </Badge>
+      </TableCell>
+      <TableCell>
+        {analysis ? (
+          <div className="space-y-1">
+            <div className="font-mono text-[11px] text-slate-700">
+              {formatDate(medicine.earliestExpiryDate)}
+            </div>
+            <Badge
+              variant="outline"
+              className={cn("text-[10px]", analysis.badgeClass)}
+            >
+              {analysis.label}
+            </Badge>
+            {medicine.totalBatchesCount > 1 && (
+              <span className="block text-[9px] text-slate-500">
+                +{medicine.totalBatchesCount - 1} more
+              </span>
+            )}
+          </div>
+        ) : (
+          <span className="text-[11px] italic text-slate-400">No batch</span>
+        )}
+      </TableCell>
+      <TableCell className="max-w-[150px] truncate text-slate-600">
+        {medicine.manufacturer}
+      </TableCell>
+      <TableCell className="text-right font-mono font-bold text-slate-900">
+        {formatCurrency(medicine.sellingPrice)}
+        <span className="-mt-0.5 block text-[10px] font-sans font-normal text-slate-400">
+          per {medicine.unit}
+        </span>
+      </TableCell>
+      <TableCell className="text-center">
+        <div className="inline-flex flex-col items-center gap-1">
+          <Badge
+            variant={isOut ? "destructive" : isLow ? "warning" : "success"}
+            className="text-[10px]"
+          >
+            {isOut
+              ? `0 ${medicine.unit}s (Out)`
+              : isLow
+                ? `${medicine.currentStock} ${medicine.unit}s (Low)`
+                : `${medicine.currentStock} ${medicine.unit}s`}
+          </Badge>
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto p-0 text-[10px]"
+            onClick={() => onRestock(medicine)}
+          >
+            <PackagePlus className="w-3 h-3" />
+            Restock
+          </Button>
+        </div>
+      </TableCell>
+      <TableCell className="text-center">
+        <button
+          type="button"
+          disabled={isToggling}
+          onClick={() => onToggleStatus(medicine)}
+          className="inline-flex disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <Badge
+            variant={medicine.isActive ? "success" : "secondary"}
+            className="gap-1.5"
+          >
+            {isToggling ? (
+              <LoadingSpinner size="w-2.5 h-2.5" />
+            ) : medicine.isActive ? (
+              <Check className="w-3 h-3" />
+            ) : (
+              <X className="w-3 h-3" />
+            )}
+            {medicine.isActive ? "Active" : "Inactive"}
+          </Badge>
+        </button>
+      </TableCell>
+      <TableCell className="text-right">
+        <div className="flex items-center justify-end gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="View specifications and batches"
+            onClick={() => onView(medicine)}
+          >
+            <Eye className="w-3.5 h-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="Edit medicine"
+            onClick={() => onEdit(medicine)}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="Delete medicine"
+            disabled={isDeleting}
+            onClick={() => onDelete(medicine)}
+            className="hover:bg-rose-50 hover:text-rose-600 text-slate-400"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+interface RestockFormProps {
+  medicine: MedicineListItem;
+  isPending: boolean;
+  onSubmit: (data: RestockFormData) => Promise<void>;
+  onCancel: () => void;
+}
+
+function RestockForm({
+  medicine,
+  isPending,
+  onSubmit,
+  onCancel,
+}: RestockFormProps) {
+  const [quantity, setQuantity] = useState<number | string>(50);
+  const [expiryDate, setExpiryDate] = useState(defaultExpiryDate);
+
+  const {
+    register,
+    handleSubmit,
+    setValue,
+    formState: { errors },
+  } = useForm<RestockFormData>({
+    resolver: zodResolver(restockSchema),
+    defaultValues: {
+      quantity: 50,
+      batchNumber: generateBatchNumber(medicine.manufacturer),
+      expiryDate: expiryDate,
+      mfgDate: "",
+    },
+  });
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+      <div className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+        <div className="flex justify-between">
+          <span className="text-slate-500">Medicine:</span>
+          <span className="font-bold text-slate-900">
+            {medicine.name} ({medicine.strength})
+          </span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-slate-500">Manufacturer:</span>
+          <span className="text-slate-700">{medicine.manufacturer}</span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-slate-500">Current Stock:</span>
+          <span className="font-mono font-bold text-slate-900">
+            {medicine.currentStock} {medicine.unit}s
+          </span>
+        </div>
+      </div>
+
+      <FormField label={`Shipment Quantity (${medicine.unit}s)`} htmlFor="quantity" required error={errors.quantity?.message}>
+        <Input
+          id="quantity"
+          type="number"
+          min="1"
+          {...register("quantity", {
+            valueAsNumber: true,
+            onChange: (event) => setQuantity(event.target.value),
+          })}
+        />
+        <div className="flex items-center gap-1.5 pt-1">
+          <span className="text-[11px] text-slate-400">Presets:</span>
+          {[20, 50, 100, 200].map((preset) => (
+            <Button
+              key={preset}
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setValue("quantity", preset);
+                setQuantity(preset);
+              }}
+            >
+              +{preset}
+            </Button>
+          ))}
+        </div>
+      </FormField>
+
+      <FormField label="Manufacturer Batch No." htmlFor="batchNumber" required error={errors.batchNumber?.message}>
+        <div className="flex gap-2">
+          <Input id="batchNumber" className="font-mono uppercase" {...register("batchNumber")} />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() =>
+              setValue("batchNumber", generateBatchNumber(medicine.manufacturer))
+            }
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Auto
+          </Button>
+        </div>
+      </FormField>
+
+      <FormField label="Batch Expiry Date" htmlFor="expiryDate" required error={errors.expiryDate?.message}>
+        <Input
+          id="expiryDate"
+          type="date"
+          {...register("expiryDate", {
+            onChange: (event) => setExpiryDate(event.target.value),
+          })}
+        />
+        {expiryDate && (
+          <p className="text-[11px] text-slate-500">
+            Expiry: {formatDate(expiryDate)}
+          </p>
+        )}
+      </FormField>
+
+      <FormField label="Mfg. Date (optional)" htmlFor="mfgDate" error={errors.mfgDate?.message}>
+        <Input id="mfgDate" type="date" {...register("mfgDate")} />
+      </FormField>
+
+      <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+        Updated total stock:{" "}
+        <strong className="font-mono">
+          {medicine.currentStock + (Number(quantity) || 0)} {medicine.unit}s
+        </strong>
+      </div>
+
+      <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
+        <Button type="button" variant="outline" onClick={onCancel} disabled={isPending}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={isPending}>
+          {isPending ? <LoadingSpinner size="w-3.5 h-3.5" color="border-white/40 border-t-white" /> : null}
+          Confirm Shipment
+        </Button>
+      </div>
+    </form>
+  );
 }
 
 export default function MedicinesPage() {
-  const [medicines, setMedicines] = useState<Medicine[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [selectedManufacturer, setSelectedManufacturer] = useState("All");
-  const [selectedForm, setSelectedForm] = useState<DosageForm | "All">("All");
-  const [statusFilter, setStatusFilter] = useState<"All" | "Active" | "Inactive">("All");
-  const [stockFilter, setStockFilter] = useState<"all" | "low" | "expiring" | "expired" | "out">("all");
-  const [currentPage, setCurrentPage] = useState(1);
+  const [selectedForm, setSelectedForm] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [stockFilter, setStockFilter] = useState<StockFilter>("all");
+  const [page, setPage] = useState(1);
 
-  // Modals state
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalMode, setModalMode] = useState<"create" | "edit">("create");
-  const [selectedMedicine, setSelectedMedicine] = useState<Medicine | null>(null);
-  const [isDetailOpen, setIsDetailOpen] = useState(false);
-  const [detailMedicine, setDetailMedicine] = useState<Medicine | null>(null);
-
-  // Quick Restock State
-  const [restockMedicine, setRestockMedicine] = useState<Medicine | null>(null);
-  const [restockAmount, setRestockAmount] = useState<string>("50");
-  const [restockBatchNumber, setRestockBatchNumber] = useState<string>("");
-  const [restockExpiryDate, setRestockExpiryDate] = useState<string>("");
-  const [isRestocking, setIsRestocking] = useState(false);
-
-  const loadMedicines = useCallback(async () => {
-    const data = await medicineRepository.getAll(true);
-    setMedicines(data);
-  }, []);
+  const [medicineModalOpen, setMedicineModalOpen] = useState(false);
+  const [medicineToEdit, setMedicineToEdit] = useState<Medicine | null>(null);
+  const [detailMedicineId, setDetailMedicineId] = useState<string | null>(null);
+  const [batchMedicine, setBatchMedicine] = useState<Pick<MedicineDetail, "id" | "name"> | null>(null);
+  const [restockTarget, setRestockTarget] = useState<MedicineListItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<MedicineListItem | null>(null);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [bulkRestockOpen, setBulkRestockOpen] = useState(false);
+  const [actionError, setActionError] = useState("");
 
   useEffect(() => {
-    let isMounted = true;
-    medicineRepository.getAll(true).then((data) => {
-      if (isMounted) {
-        setMedicines(data);
-      }
-    });
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
-  // Stock and expiry counts
-  const lowStockCount = useMemo(() => {
-    return medicines.filter((m) => m.isActive && m.currentStock > 0 && m.currentStock <= m.minStockAlert).length;
-  }, [medicines]);
+  const listQuery = useMemo<MedicinesQuery>(
+    () => ({
+      page,
+      limit: PAGE_SIZE,
+      search: search || undefined,
+      category: selectedCategory !== "All" ? selectedCategory : undefined,
+      manufacturer: selectedManufacturer !== "All" ? selectedManufacturer : undefined,
+      dosageForm: selectedForm !== "All" ? selectedForm : undefined,
+      status: statusFilter !== "all" ? statusFilter : undefined,
+      stockFilter: stockFilter !== "all" ? stockFilter : undefined,
+    }),
+    [page, search, selectedCategory, selectedManufacturer, selectedForm, statusFilter, stockFilter],
+  );
 
-  const outOfStockCount = useMemo(() => {
-    return medicines.filter((m) => m.isActive && m.currentStock <= 0).length;
-  }, [medicines]);
+  const {
+    data,
+    isLoading,
+    isFetching,
+    error: listError,
+    refetch: refetchList,
+  } = useGetMedicines(listQuery);
+  const { data: kpis, isLoading: kpisLoading } = useMedicineKpis();
+  const { data: meta } = useMedicineMeta();
 
-  const expiringSoonCount = useMemo(() => {
-    return medicines.filter((m) => {
-      if (!m.isActive || !m.batches) return false;
-      return m.batches.some((b) => {
-        const days = getDaysRemaining(b.expiryDate);
-        return b.stock > 0 && days >= 0 && days <= 90;
-      });
-    }).length;
-  }, [medicines]);
+  const createMedicine = useCreateMedicine();
+  const updateMedicine = useUpdateMedicine();
+  const toggleStatus = useToggleMedicineStatus();
+  const restockMutation = useRestockMedicine();
+  const deleteMedicine = useDeleteMedicine();
 
-  const expiredCount = useMemo(() => {
-    return medicines.filter((m) => {
-      if (!m.isActive || !m.batches) return false;
-      return m.batches.some((b) => {
-        const days = getDaysRemaining(b.expiryDate);
-        return b.stock > 0 && days < 0;
-      });
-    }).length;
-  }, [medicines]);
+  const medicines = data?.data ?? [];
+  const pagination = data?.meta;
+  const categories = meta?.categories ?? [];
+  const manufacturers = meta?.manufacturers ?? [];
+  const dosageForms = meta?.dosageForms ?? [];
 
-  // Unique categories
-  const categories = useMemo(() => {
-    return Array.from(new Set(medicines.map((m) => m.category))).sort();
-  }, [medicines]);
+  const hasActiveFilters =
+    Boolean(searchInput) ||
+    selectedCategory !== "All" ||
+    selectedManufacturer !== "All" ||
+    selectedForm !== "All" ||
+    statusFilter !== "all" ||
+    stockFilter !== "all";
 
-  // Unique manufacturers
-  const manufacturers = useMemo(() => {
-    return Array.from(new Set(medicines.map((m) => m.manufacturer).filter(Boolean))).sort();
-  }, [medicines]);
-
-  // Filtered medicines
-  const filteredMedicines = useMemo(() => {
-    const q = searchQuery.toLowerCase().trim();
-    return medicines.filter((m) => {
-      if (selectedCategory !== "All" && m.category !== selectedCategory) return false;
-      if (selectedManufacturer !== "All" && m.manufacturer !== selectedManufacturer) return false;
-      if (selectedForm !== "All" && m.dosageForm !== selectedForm) return false;
-      if (statusFilter === "Active" && !m.isActive) return false;
-      if (statusFilter === "Inactive" && m.isActive) return false;
-
-      // Stock and Expiry Filters
-      if (stockFilter === "low" && (m.currentStock <= 0 || m.currentStock > m.minStockAlert)) {
-        return false;
-      }
-      if (stockFilter === "out" && m.currentStock > 0) {
-        return false;
-      }
-      if (stockFilter === "expiring") {
-        const hasExpiring = (m.batches || []).some((b) => {
-          const days = getDaysRemaining(b.expiryDate);
-          return b.stock > 0 && days >= 0 && days <= 90;
-        });
-        if (!hasExpiring) return false;
-      }
-      if (stockFilter === "expired") {
-        const hasExpired = (m.batches || []).some((b) => {
-          const days = getDaysRemaining(b.expiryDate);
-          return b.stock > 0 && days < 0;
-        });
-        if (!hasExpired) return false;
-      }
-
-      if (!q) return true;
-
-      return (
-        m.name.toLowerCase().includes(q) ||
-        m.genericName.toLowerCase().includes(q) ||
-        m.strength.toLowerCase().includes(q) ||
-        m.manufacturer.toLowerCase().includes(q) ||
-        (m.batches || []).some((b) => b.batchNumber.toLowerCase().includes(q))
-      );
-    });
-  }, [medicines, searchQuery, selectedCategory, selectedManufacturer, selectedForm, statusFilter, stockFilter]);
-
-  // Pagination calculation
-  const totalPages = Math.ceil(filteredMedicines.length / ITEMS_PER_PAGE) || 1;
-  const paginatedMedicines = useMemo(() => {
-    const start = (currentPage - 1) * ITEMS_PER_PAGE;
-    return filteredMedicines.slice(start, start + ITEMS_PER_PAGE);
-  }, [filteredMedicines, currentPage]);
-
-  const handleOpenCreate = () => {
-    setSelectedMedicine(null);
-    setModalMode("create");
-    setIsModalOpen(true);
+  const openCreate = () => {
+    setMedicineToEdit(null);
+    setMedicineModalOpen(true);
   };
 
-  const handleOpenEdit = (med: Medicine) => {
-    setSelectedMedicine(med);
-    setModalMode("edit");
-    setIsModalOpen(true);
+  const openEdit = (medicine: Medicine) => {
+    setMedicineToEdit(medicine);
+    setMedicineModalOpen(true);
   };
 
-  const handleOpenDetail = (med: Medicine) => {
-    setDetailMedicine(med);
-    setIsDetailOpen(true);
+  const openDetail = (medicine: MedicineListItem) => {
+    setDetailMedicineId(medicine.id);
   };
 
-  const handleToggleActive = async (med: Medicine) => {
-    await medicineRepository.toggleActive(med.id);
-    await loadMedicines();
+  const openBatch = (medicine: MedicineDetail) => {
+    setDetailMedicineId(null);
+    setBatchMedicine({ id: medicine.id, name: medicine.name });
   };
 
-  const handleFormSubmit = async (data: Omit<Medicine, "id">) => {
-    if (modalMode === "create") {
-      await medicineRepository.create(data);
-    } else if (selectedMedicine) {
-      await medicineRepository.update(selectedMedicine.id, {
-        ...data,
-        batches: selectedMedicine.batches,
-      });
-    }
-    await loadMedicines();
+  const closeBatch = () => {
+    const id = batchMedicine?.id ?? null;
+    setBatchMedicine(null);
+    if (id) setDetailMedicineId(id);
   };
 
-  const handleOpenRestock = (med: Medicine) => {
-    setRestockMedicine(med);
-    setRestockAmount("50");
-    setRestockBatchNumber(generateBatchNumber(med.manufacturer));
-
-    // Default expiry date: 2 years from today
-    const defExp = new Date();
-    defExp.setFullYear(defExp.getFullYear() + 2);
-    setRestockExpiryDate(defExp.toISOString().split("T")[0]);
+  const editFromDetail = (medicine: MedicineDetail) => {
+    setDetailMedicineId(null);
+    openEdit(toMedicine(medicine));
   };
 
-  const handleRestockSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!restockMedicine) return;
-    const addQty = parseInt(restockAmount, 10);
-    if (isNaN(addQty) || addQty <= 0) return;
-
+  const handleFormSubmit = async (form: MedicineFormData) => {
+    setActionError("");
     try {
-      setIsRestocking(true);
-      await medicineRepository.addStock(
-        restockMedicine.id,
-        addQty,
-        restockBatchNumber.trim(),
-        restockExpiryDate
-      );
-      await loadMedicines();
-      setRestockMedicine(null);
-      setRestockAmount("50");
-    } finally {
-      setIsRestocking(false);
+      if (medicineToEdit) {
+        await updateMedicine.mutateAsync({
+          id: medicineToEdit.id,
+          payload: {
+            name: form.name,
+            genericName: form.genericName,
+            strength: form.strength,
+            dosageForm: form.dosageForm,
+            manufacturer: form.manufacturer,
+            category: form.category,
+            sellingPrice: form.sellingPrice,
+            unit: form.unit,
+            shelfLocation: form.shelfLocation?.trim() || undefined,
+            minStockAlert: form.minStockAlert,
+            isActive: form.isActive,
+          },
+        });
+        return;
+      }
+
+      await createMedicine.mutateAsync({
+        name: form.name,
+        genericName: form.genericName,
+        strength: form.strength,
+        dosageForm: form.dosageForm,
+        manufacturer: form.manufacturer,
+        category: form.category,
+        sellingPrice: form.sellingPrice,
+        unit: form.unit,
+        shelfLocation: form.shelfLocation?.trim() || undefined,
+        minStockAlert: form.minStockAlert,
+        isActive: form.isActive,
+        initialStock: form.currentStock,
+        batchNumber: generateBatchNumber(form.manufacturer),
+        expiryDate: defaultExpiryDate(),
+      });
+    } catch (error) {
+      setActionError(resolveError(error, "Failed to save medicine."));
+      throw error;
     }
   };
+
+  const handleToggleStatus = async (medicine: MedicineListItem) => {
+    setActionError("");
+    try {
+      await toggleStatus.mutateAsync(medicine.id);
+    } catch (error) {
+      setActionError(resolveError(error, "Failed to update medicine status."));
+    }
+  };
+
+  const handleRestockSubmit = async (form: RestockFormData) => {
+    if (!restockTarget) return;
+    setActionError("");
+    try {
+      await restockMutation.mutateAsync({
+        id: restockTarget.id,
+        payload: {
+          batchNumber: form.batchNumber,
+          expiryDate: form.expiryDate,
+          quantity: form.quantity,
+          ...(form.mfgDate ? { mfgDate: form.mfgDate } : {}),
+        },
+      });
+      setRestockTarget(null);
+    } catch (error) {
+      setActionError(resolveError(error, "Failed to restock medicine."));
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setActionError("");
+    try {
+      await deleteMedicine.mutateAsync(deleteTarget.id);
+      if (medicines.length === 1 && page > 1) setPage((current) => current - 1);
+      setDeleteTarget(null);
+    } catch (error) {
+      setDeleteTarget(null);
+      setActionError(resolveError(error, "Failed to delete medicine."));
+    }
+  };
+
+  const resetFilters = () => {
+    setSearchInput("");
+    setSearch("");
+    setSelectedCategory("All");
+    setSelectedManufacturer("All");
+    setSelectedForm("All");
+    setStatusFilter("all");
+    setStockFilter("all");
+    setPage(1);
+  };
+
+  const kpiValue = (value: number | undefined) =>
+    kpisLoading ? "…" : (value ?? 0);
 
   return (
-    <div className="space-y-4">
-      {/* Top Inventory & Expiry Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
-        <div
-          onClick={() => {
-            setStockFilter("all");
-            setCurrentPage(1);
-          }}
-          className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
-            stockFilter === "all"
-              ? "bg-white border-emerald-500 ring-2 ring-emerald-500/10 shadow-xs"
-              : "bg-white border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-              Total Catalogue
-            </span>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
-              All
-            </span>
+    <div className="max-w-7xl space-y-5">
+      <PageHeader
+        title="Medicines"
+        description="Manage the pharmacy catalogue, batch expiry, and stock levels."
+        icon={<Pill className="w-5 h-5 text-emerald-600" />}
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setBulkImportOpen(true)}>
+              <Upload className="w-3.5 h-3.5" />
+              Bulk Import
+            </Button>
+            <Button variant="outline" onClick={() => setBulkRestockOpen(true)}>
+              <PackagePlus className="w-3.5 h-3.5" />
+              Bulk Restock
+            </Button>
+            <Button onClick={openCreate}>
+              <Plus className="w-3.5 h-3.5" />
+              Add Medicine
+            </Button>
           </div>
-          <p className="text-2xl font-bold font-mono text-slate-900 mt-1">
-            {medicines.length}
-          </p>
-          <span className="text-[11px] text-slate-400">Total registered brands</span>
-        </div>
+        }
+      />
 
-        <div
-          onClick={() => {
-            setStockFilter("low");
-            setCurrentPage(1);
-          }}
-          className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
-            stockFilter === "low"
-              ? "bg-white border-amber-500 ring-2 ring-amber-500/10 shadow-xs"
-              : "bg-white border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-              Low Stock
-            </span>
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
-              Reorder
-            </span>
-          </div>
-          <p className="text-2xl font-bold font-mono text-amber-700 mt-1">
-            {lowStockCount}
-          </p>
-          <span className="text-[11px] text-amber-600">Below threshold limit</span>
-        </div>
+      {listError && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription className="flex items-center justify-between gap-3">
+            <span>{resolveError(listError, "Failed to load medicines.")}</span>
+            <Button variant="outline" size="sm" onClick={() => void refetchList()}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
-        <div
-          onClick={() => {
-            setStockFilter("expiring");
-            setCurrentPage(1);
-          }}
-          className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
-            stockFilter === "expiring"
-              ? "bg-white border-orange-500 ring-2 ring-orange-500/10 shadow-xs"
-              : "bg-white border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-orange-800 uppercase tracking-wider flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-orange-600" />
-              Expiring Soon
-            </span>
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-orange-50 text-orange-800 border border-orange-200">
-              &lt; 90 Days
-            </span>
-          </div>
-          <p className="text-2xl font-bold font-mono text-orange-700 mt-1">
-            {expiringSoonCount}
-          </p>
-          <span className="text-[11px] text-orange-600">Requires clearance/return</span>
-        </div>
+      {actionError && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription className="flex items-center justify-between gap-3">
+            <span>{actionError}</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Dismiss error"
+              onClick={() => setActionError("")}
+            >
+              <X className="w-3.5 h-3.5" />
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
-        <div
-          onClick={() => {
-            setStockFilter("expired");
-            setCurrentPage(1);
-          }}
-          className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
-            stockFilter === "expired"
-              ? "bg-white border-red-500 ring-2 ring-red-500/10 shadow-xs"
-              : "bg-white border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-red-800 uppercase tracking-wider flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-red-600" />
-              Expired Stock
-            </span>
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-50 text-red-800 border border-red-200">
-              Quarantine
-            </span>
-          </div>
-          <p className="text-2xl font-bold font-mono text-red-700 mt-1">
-            {expiredCount}
-          </p>
-          <span className="text-[11px] text-red-600">Do not sell • Blocked</span>
-        </div>
-
-        <div
-          onClick={() => {
-            setStockFilter("out");
-            setCurrentPage(1);
-          }}
-          className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
-            stockFilter === "out"
-              ? "bg-white border-rose-500 ring-2 ring-rose-500/10 shadow-xs"
-              : "bg-white border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-rose-800 uppercase tracking-wider flex items-center gap-1">
-              <PackageX className="w-3.5 h-3.5 text-rose-600" />
-              Out of Stock
-            </span>
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200">
-              0 Stock
-            </span>
-          </div>
-          <p className="text-2xl font-bold font-mono text-rose-700 mt-1">
-            {outOfStockCount}
-          </p>
-          <span className="text-[11px] text-rose-600">Immediate supplier restock</span>
-        </div>
+      <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-5">
+        <KpiCard
+          label="Total Catalogue"
+          value={kpiValue(kpis?.totalCatalogue)}
+          hint="Total registered brands"
+          icon={<Layers className="w-3.5 h-3.5 text-slate-500" />}
+          active={stockFilter === "all"}
+          tone="slate"
+          valueClassName="text-slate-900"
+          onClick={() => { setStockFilter("all"); setPage(1); }}
+        />
+        <KpiCard
+          label="Low Stock"
+          value={kpiValue(kpis?.lowStockCount)}
+          hint="Below threshold limit"
+          icon={<AlertTriangle className="w-3.5 h-3.5 text-amber-600" />}
+          active={stockFilter === "low"}
+          tone="amber"
+          valueClassName="text-amber-700"
+          onClick={() => { setStockFilter("low"); setPage(1); }}
+        />
+        <KpiCard
+          label="Expiring Soon"
+          value={kpiValue(kpis?.expiringSoonCount)}
+          hint="Requires clearance"
+          icon={<Clock className="w-3.5 h-3.5 text-orange-600" />}
+          active={stockFilter === "expiring"}
+          tone="orange"
+          valueClassName="text-orange-700"
+          onClick={() => { setStockFilter("expiring"); setPage(1); }}
+        />
+        <KpiCard
+          label="Expired Stock"
+          value={kpiValue(kpis?.expiredCount)}
+          hint="Do not sell • Blocked"
+          icon={<Clock className="w-3.5 h-3.5 text-red-600" />}
+          active={stockFilter === "expired"}
+          tone="red"
+          valueClassName="text-red-700"
+          onClick={() => { setStockFilter("expired"); setPage(1); }}
+        />
+        <KpiCard
+          label="Out of Stock"
+          value={kpiValue(kpis?.outOfStockCount)}
+          hint="Immediate supplier restock"
+          icon={<PackageX className="w-3.5 h-3.5 text-rose-600" />}
+          active={stockFilter === "out"}
+          tone="rose"
+          valueClassName="text-rose-700"
+          onClick={() => { setStockFilter("out"); setPage(1); }}
+        />
       </div>
 
-      {/* Top Controls Card */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs space-y-3">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          {/* Search Bar */}
-          <div className="relative flex-1 max-w-md">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setCurrentPage(1);
-              }}
-              placeholder="Search by brand name, generic, batch #, manufacturer..."
-              className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => {
-                  setSearchQuery("");
-                  setCurrentPage(1);
-                }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Add Medicine Button */}
-          <button
-            onClick={handleOpenCreate}
-            className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs shadow-emerald-200 transition-colors cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add New Medicine</span>
-          </button>
+      <Card className="p-3 space-y-3">
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 w-4 h-4 -translate-y-1/2 text-slate-400 pointer-events-none" />
+          <Input
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search brand, generic, batch #, manufacturer…"
+            className="pl-9 pr-9"
+          />
+          {searchInput && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Clear search"
+              className="absolute right-1 top-1/2 -translate-y-1/2"
+              onClick={() => setSearchInput("")}
+            >
+              <X className="w-3.5 h-3.5" />
+            </Button>
+          )}
         </div>
 
-        {/* Filter Row */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
-          <div className="flex items-center gap-1 text-slate-500 mr-1">
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+          <div className="mr-1 flex items-center gap-1 text-slate-500">
             <Filter className="w-3.5 h-3.5" />
-            <span className="font-semibold text-[11px] uppercase tracking-wider">Filters:</span>
+            <span className="text-[11px] font-semibold uppercase tracking-wider">
+              Filters:
+            </span>
           </div>
 
-          {/* Stock & Expiry Filter Selector */}
-          <select
+          <Select
             value={stockFilter}
-            onChange={(e) => {
-              setStockFilter(e.target.value as "all" | "low" | "expiring" | "expired" | "out");
-              setCurrentPage(1);
-            }}
-            className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-medium"
+            onValueChange={(value) => { setStockFilter(value as StockFilter); setPage(1); }}
           >
-            <option value="all">Filter: All Medicines ({medicines.length})</option>
-            <option value="low">Low Stock Only ({lowStockCount})</option>
-            <option value="expiring">Expiring Soon (&lt;90d) ({expiringSoonCount})</option>
-            <option value="expired">Expired Batches Only ({expiredCount})</option>
-            <option value="out">Out of Stock Only ({outOfStockCount})</option>
-          </select>
+            <SelectTrigger className="w-[170px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {STOCK_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          {/* Dosage Form Filter */}
-          <select
+          <Select
             value={selectedForm}
-            onChange={(e) => {
-              setSelectedForm(e.target.value as DosageForm | "All");
-              setCurrentPage(1);
-            }}
-            className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            onValueChange={(value) => { setSelectedForm(value); setPage(1); }}
           >
-            {allDosageForms.map((df) => (
-              <option key={df} value={df}>
-                Form: {df}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger className="w-[140px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="All">All Forms</SelectItem>
+              {dosageForms.map((form) => (
+                <SelectItem key={form} value={form}>{form}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          {/* Category Filter */}
-          <select
+          <Select
             value={selectedCategory}
-            onChange={(e) => {
-              setSelectedCategory(e.target.value);
-              setCurrentPage(1);
-            }}
-            className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500 max-w-[200px]"
+            onValueChange={(value) => { setSelectedCategory(value); setPage(1); }}
           >
-            <option value="All">All Categories</option>
-            {categories.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger className="w-[170px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="All">All Categories</SelectItem>
+              {categories.map((category) => (
+                <SelectItem key={category} value={category}>{category}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          {/* Manufacturer Filter */}
-          <select
+          <Select
             value={selectedManufacturer}
-            onChange={(e) => {
-              setSelectedManufacturer(e.target.value);
-              setCurrentPage(1);
-            }}
-            className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500 max-w-[200px]"
+            onValueChange={(value) => { setSelectedManufacturer(value); setPage(1); }}
           >
-            <option value="All">All Manufacturers</option>
-            {manufacturers.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger className="w-[180px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="All">All Manufacturers</SelectItem>
+              {manufacturers.map((manufacturer) => (
+                <SelectItem key={manufacturer} value={manufacturer}>
+                  {manufacturer}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          {/* Status Filter */}
-          <select
+          <Select
             value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as "All" | "Active" | "Inactive");
-              setCurrentPage(1);
-            }}
-            className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            onValueChange={(value) => { setStatusFilter(value); setPage(1); }}
           >
-            <option value="All">All Statuses</option>
-            <option value="Active">Active Only</option>
-            <option value="Inactive">Inactive Only</option>
-          </select>
+            <SelectTrigger className="w-[140px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Statuses</SelectItem>
+              <SelectItem value="active">Active Only</SelectItem>
+              <SelectItem value="inactive">Inactive Only</SelectItem>
+            </SelectContent>
+          </Select>
 
-          {(searchQuery || selectedCategory !== "All" || selectedManufacturer !== "All" || selectedForm !== "All" || statusFilter !== "All" || stockFilter !== "all") && (
-            <button
-              onClick={() => {
-                setSearchQuery("");
-                setSelectedCategory("All");
-                setSelectedManufacturer("All");
-                setSelectedForm("All");
-                setStatusFilter("All");
-                setStockFilter("all");
-                setCurrentPage(1);
-              }}
-              className="text-emerald-700 hover:text-emerald-800 font-medium text-xs ml-auto hover:underline cursor-pointer"
+          {isFetching && !isLoading && (
+            <span className="flex items-center gap-1 text-[11px] font-medium text-emerald-600">
+              <LoadingSpinner size="w-3 h-3" />
+              Updating…
+            </span>
+          )}
+
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              variant="link"
+              className="ml-auto h-auto p-0"
+              onClick={resetFilters}
             >
               Reset Filters
-            </button>
+            </Button>
           )}
         </div>
-      </div>
+      </Card>
 
-      {/* Medicines Table Card */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-        {/* Desktop Table View */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold text-[10px]">
-                <th className="py-3 px-4">Medicine & Strength</th>
-                <th className="py-3 px-4">Generic Name</th>
-                <th className="py-3 px-4">Form</th>
-                <th className="py-3 px-4">Active Batch & Expiry</th>
-                <th className="py-3 px-4">Manufacturer</th>
-                <th className="py-3 px-4 text-right">Selling Price</th>
-                <th className="py-3 px-4 text-center">Stock Level</th>
-                <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {paginatedMedicines.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
-                    <Pill className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-                    <p className="font-semibold text-slate-700">
-                      No medicines found
-                    </p>
-                    <p className="text-[11px] text-slate-400">
-                      Try adjusting your search or filter settings
-                    </p>
-                  </td>
-                </tr>
-              ) : (
-                paginatedMedicines.map((med) => {
-                  const isOutOfStock = med.currentStock <= 0;
-                  const isLowStock = med.currentStock > 0 && med.currentStock <= med.minStockAlert;
-                  const activeBatch = getEarliestDispensingBatch(med.batches);
-                  const batchAnalysis = activeBatch ? getBatchAnalysis(activeBatch.expiryDate) : null;
+      <DataTable
+        columns={COLUMNS}
+        data={medicines}
+        loading={isLoading}
+        fetching={isFetching}
+        emptyMessage={
+          hasActiveFilters
+            ? "No medicines match the current filters."
+            : "No medicines found."
+        }
+        renderRow={(medicine) => (
+          <MedicineRow
+            key={medicine.id}
+            medicine={medicine}
+            isToggling={toggleStatus.isPending}
+            isDeleting={deleteMedicine.isPending && deleteTarget?.id === medicine.id}
+            onView={openDetail}
+            onEdit={openEdit}
+            onRestock={setRestockTarget}
+            onDelete={setDeleteTarget}
+            onToggleStatus={(item) => void handleToggleStatus(item)}
+          />
+        )}
+        footer={
+          pagination && (
+            <Pagination
+              meta={pagination}
+              page={page}
+              onPageChange={setPage}
+              isFetching={isFetching}
+              itemLabel="medicines"
+            />
+          )
+        }
+      />
 
-                  return (
-                    <tr
-                      key={med.id}
-                      className="hover:bg-slate-50/80 transition-colors"
-                    >
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{med.name}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">
-                          {med.strength} • {med.shelfLocation || "Rack N/A"}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-600 font-medium max-w-[170px] truncate">
-                        {med.genericName}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                          {med.dosageForm}
-                        </span>
-                      </td>
-
-                      {/* Active Batch & Expiry Column */}
-                      <td className="py-3 px-4">
-                        {activeBatch ? (
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono font-bold text-slate-800 text-[11px]">
-                                {activeBatch.batchNumber}
-                              </span>
-                              {(med.batches?.length || 0) > 1 && (
-                                <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 text-slate-500 font-mono">
-                                  +{med.batches!.length - 1}
-                                </span>
-                              )}
-                            </div>
-                            {batchAnalysis && (
-                              <span
-                                className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-medium border ${batchAnalysis.badgeClass}`}
-                              >
-                                {batchAnalysis.label}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400 text-[11px] italic">No batch</span>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-600 max-w-[150px] truncate">
-                        {med.manufacturer}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                        {formatCurrency(med.sellingPrice)}
-                        <span className="text-[10px] text-slate-400 block -mt-0.5 font-sans font-normal">
-                          per {med.unit}
-                        </span>
-                      </td>
-
-                      {/* Stock Level with Quick Restock Action */}
-                      <td className="py-3 px-4 text-center">
-                        <div className="inline-flex flex-col items-center gap-1">
-                          {isOutOfStock ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                              0 {med.unit}s (Out)
-                            </span>
-                          ) : isLowStock ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                              {med.currentStock} {med.unit}s (Low)
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              {med.currentStock} {med.unit}s
-                            </span>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => handleOpenRestock(med)}
-                            className="text-[10px] font-semibold text-emerald-700 hover:text-emerald-800 hover:underline flex items-center gap-0.5 cursor-pointer"
-                            title="Add newly arrived batch shipment"
-                          >
-                            <PackagePlus className="w-3 h-3 inline" />
-                            <span>+ Restock</span>
-                          </button>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleActive(med)}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors cursor-pointer ${
-                            med.isActive
-                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
-                              : "bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200"
-                          }`}
-                          title="Click to toggle status"
-                        >
-                          {med.isActive ? (
-                            <>
-                              <Check className="w-3 h-3" />
-                              <span>Active</span>
-                            </>
-                          ) : (
-                            <>
-                              <X className="w-3 h-3" />
-                              <span>Inactive</span>
-                            </>
-                          )}
-                        </button>
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => handleOpenDetail(med)}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                            title="View Specifications & Batches"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleOpenEdit(med)}
-                            className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors"
-                            title="Edit Medicine"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Mobile Cards View */}
-        <div className="md:hidden divide-y divide-slate-100">
-          {paginatedMedicines.length === 0 ? (
-            <div className="py-12 text-center text-slate-400 p-4">
-              <Pill className="w-8 h-8 mx-auto mb-2 text-slate-300" />
-              <p className="font-semibold text-slate-700 text-sm">
-                No medicines found
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
-                Try adjusting your search or filter settings
-              </p>
-            </div>
-          ) : (
-            paginatedMedicines.map((med) => {
-              const isOutOfStock = med.currentStock <= 0;
-              const isLowStock = med.currentStock > 0 && med.currentStock <= med.minStockAlert;
-              const activeBatch = getEarliestDispensingBatch(med.batches);
-              const batchAnalysis = activeBatch ? getBatchAnalysis(activeBatch.expiryDate) : null;
-
-              return (
-                <div key={med.id} className="p-3.5 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h4 className="text-sm font-bold text-slate-900 leading-snug">
-                        {med.name}
-                      </h4>
-                      <p className="text-xs text-slate-500 font-medium">
-                        {med.genericName} • {med.strength}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
-                        {med.dosageForm}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleActive(med)}
-                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full transition-colors ${
-                          med.isActive
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : "bg-slate-100 text-slate-400 border border-slate-200"
-                        }`}
-                      >
-                        {med.isActive ? "Active" : "Inactive"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Batch, Expiry & Manufacturer */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                    <span className="font-medium text-slate-700">{med.manufacturer}</span>
-                    {activeBatch && (
-                      <>
-                        <span>•</span>
-                        <span className="font-mono bg-slate-100 px-1 rounded text-slate-700">
-                          B: {activeBatch.batchNumber}
-                        </span>
-                        {batchAnalysis && (
-                          <span className={`px-1 rounded text-[10px] border ${batchAnalysis.badgeClass}`}>
-                            {batchAnalysis.label}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
-
-                  {/* Price & Stock & Actions Row */}
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                    <div>
-                      <span className="text-sm font-mono font-bold text-slate-900">
-                        {formatCurrency(med.sellingPrice)}
-                      </span>
-                      <span className="text-[10px] text-slate-400 ml-1">/ {med.unit}</span>
-                      <div className="mt-0.5">
-                        {isOutOfStock ? (
-                          <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.2 rounded border border-rose-200">
-                            Out of Stock
-                          </span>
-                        ) : isLowStock ? (
-                          <span className="text-[10px] font-bold text-amber-600 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
-                            Low: {med.currentStock} {med.unit}s
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
-                            Stock: {med.currentStock} {med.unit}s
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenRestock(med)}
-                        className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 flex items-center gap-1"
-                      >
-                        <PackagePlus className="w-3.5 h-3.5" />
-                        <span>Restock</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDetail(med)}
-                        className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-                        title="View specifications"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEdit(med)}
-                        className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-                        title="Edit medicine"
-                      >
-                        <Edit2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* Pagination Footer */}
-        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex items-center justify-between text-xs text-slate-500">
-          <div>
-            Showing{" "}
-            <span className="font-semibold text-slate-700">
-              {filteredMedicines.length === 0
-                ? 0
-                : (currentPage - 1) * ITEMS_PER_PAGE + 1}
-            </span>{" "}
-            to{" "}
-            <span className="font-semibold text-slate-700">
-              {Math.min(currentPage * ITEMS_PER_PAGE, filteredMedicines.length)}
-            </span>{" "}
-            of{" "}
-            <span className="font-semibold text-slate-700">
-              {filteredMedicines.length}
-            </span>{" "}
-            medicines
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
-              disabled={currentPage === 1}
-              className="p-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="text-xs font-semibold px-2">
-              Page {currentPage} of {totalPages}
-            </span>
-            <button
-              onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
-              disabled={currentPage === totalPages}
-              className="p-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Add / Edit Medicine Modal */}
       <MedicineModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        isOpen={medicineModalOpen}
+        onClose={() => setMedicineModalOpen(false)}
         onSubmit={handleFormSubmit}
-        initialData={selectedMedicine}
-        mode={modalMode}
+        initialData={medicineToEdit}
+        mode={medicineToEdit ? "edit" : "create"}
       />
 
-      {/* Medicine Specifications & Batches Modal */}
       <MedicineDetailModal
-        isOpen={isDetailOpen}
-        onClose={() => setIsDetailOpen(false)}
-        medicine={detailMedicine}
-        onEdit={(med) => handleOpenEdit(med)}
+        isOpen={Boolean(detailMedicineId)}
+        onClose={() => setDetailMedicineId(null)}
+        medicineId={detailMedicineId}
+        onEdit={editFromDetail}
+        onManageBatches={openBatch}
       />
 
-      {/* Professional Batch Restock Dialog */}
+      {batchMedicine && (
+        <BatchManagementModal
+          isOpen
+          onClose={closeBatch}
+          medicineId={batchMedicine.id}
+          medicineName={batchMedicine.name}
+        />
+      )}
+
+      <BulkUploadModal
+        isOpen={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+      />
+
+      <BulkRestockModal
+        isOpen={bulkRestockOpen}
+        onClose={() => setBulkRestockOpen(false)}
+      />
+
       <Modal
-        isOpen={Boolean(restockMedicine)}
-        onClose={() => setRestockMedicine(null)}
+        isOpen={Boolean(restockTarget)}
+        onClose={() => setRestockTarget(null)}
         title="Restock Batch Shipment"
-        description={`Record newly received stock and batch details for ${restockMedicine?.name}`}
+        description={`Record newly received stock for ${restockTarget?.name ?? ""}`}
         maxWidth="max-w-md"
       >
-        {restockMedicine && (
-          <form onSubmit={handleRestockSubmit} className="space-y-4">
-            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Medicine:</span>
-                <span className="font-bold text-slate-900">
-                  {restockMedicine.name} ({restockMedicine.strength})
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Manufacturer:</span>
-                <span className="text-slate-700">{restockMedicine.manufacturer}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Current Shelf Stock:</span>
-                <span className="font-mono font-bold text-slate-900">
-                  {restockMedicine.currentStock} {restockMedicine.unit}s
-                </span>
-              </div>
-            </div>
-
-            {/* Quantity Input */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-slate-700">
-                Shipment Quantity ({restockMedicine.unit}s)
-              </label>
-              <input
-                type="number"
-                min="1"
-                value={restockAmount}
-                onChange={(e) => setRestockAmount(e.target.value)}
-                placeholder="e.g. 50"
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                required
-              />
-
-              {/* Quick Presets */}
-              <div className="flex items-center gap-1.5 pt-0.5">
-                <span className="text-[11px] text-slate-400">Presets:</span>
-                {[20, 50, 100, 200].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setRestockAmount(String(preset))}
-                    className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono text-xs transition-colors"
-                  >
-                    +{preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Batch Number Input */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Manufacturer Batch No.
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRestockBatchNumber(generateBatchNumber(restockMedicine.manufacturer));
-                  }}
-                  className="text-[10px] font-semibold text-emerald-700 hover:underline flex items-center gap-0.5"
-                >
-                  <Sparkles className="w-2.5 h-2.5" />
-                  Auto-Gen
-                </button>
-              </div>
-              <input
-                type="text"
-                value={restockBatchNumber}
-                onChange={(e) => setRestockBatchNumber(e.target.value)}
-                placeholder="e.g. BX-2601"
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 uppercase"
-                required
-              />
-            </div>
-
-            {/* Expiry Date Input */}
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-slate-700">
-                Batch Expiry Date
-              </label>
-              <div className="relative">
-                <input
-                  type="date"
-                  value={restockExpiryDate}
-                  onChange={(e) => setRestockExpiryDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  required
-                />
-              </div>
-              {restockExpiryDate && (
-                <p className="text-[11px] text-slate-500">
-                  Expiry:{" "}
-                  <strong className="text-slate-700">
-                    {formatExpiryDate(restockExpiryDate)}
-                  </strong>{" "}
-                  ({getDaysRemaining(restockExpiryDate)} days from today)
-                </p>
-              )}
-            </div>
-
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
-              Updated Total Stock:{" "}
-              <strong className="font-mono">
-                {restockMedicine.currentStock + (parseInt(restockAmount, 10) || 0)} {restockMedicine.unit}s
-              </strong>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => setRestockMedicine(null)}
-                className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isRestocking}
-                className="px-4 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs shadow-emerald-200 cursor-pointer"
-              >
-                {isRestocking ? "Saving Batch..." : "Confirm Shipment"}
-              </button>
-            </div>
-          </form>
+        {restockTarget && (
+          <RestockForm
+            key={restockTarget.id}
+            medicine={restockTarget}
+            isPending={restockMutation.isPending}
+            onSubmit={handleRestockSubmit}
+            onCancel={() => setRestockTarget(null)}
+          />
         )}
       </Modal>
+
+      {deleteTarget && (
+        <DeleteConfirmModal
+          isOpen
+          title="Delete Medicine"
+          description={
+            <p>
+              Delete <strong>{deleteTarget.name}</strong> and all its batch
+              records? This action cannot be undone.
+            </p>
+          }
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => void handleDelete()}
+          isDeleting={deleteMedicine.isPending}
+        />
+      )}
     </div>
   );
 }

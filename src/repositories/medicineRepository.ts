@@ -1,4 +1,4 @@
-import { Medicine, MedicineBatch } from "@/types";
+import { Medicine, LegacyMedicineBatch } from "@/types";
 import { initialMedicines } from "@/data/mockMedicines";
 import { getDaysRemaining } from "@/lib/expiryUtils";
 
@@ -25,9 +25,9 @@ function getStoredMedicines(): Medicine[] {
       const minAlert = typeof m.minStockAlert === "number" ? m.minStockAlert : 20;
 
       // Ensure batches array exists
-      let batches: MedicineBatch[] = [];
+      let batches: LegacyMedicineBatch[] = [];
       if (Array.isArray(m.batches) && m.batches.length > 0) {
-        batches = m.batches as MedicineBatch[];
+        batches = m.batches as LegacyMedicineBatch[];
       } else {
         // Fallback default batch for legacy storage
         batches = [
@@ -92,7 +92,7 @@ export interface IMedicineRepository {
   getLowStockMedicines(): Promise<Medicine[]>;
   getExpiringBatches(
     daysThreshold?: number
-  ): Promise<{ medicine: Medicine; batch: MedicineBatch; daysRemaining: number }[]>;
+  ): Promise<{ medicine: Medicine; batch: LegacyMedicineBatch; daysRemaining: number }[]>;
   resetToDefault(): Promise<void>;
 }
 
@@ -171,7 +171,7 @@ export const medicineRepository: IMedicineRepository = {
   async create(data: Omit<Medicine, "id">): Promise<Medicine> {
     const medicines = getStoredMedicines();
     const stock = Number(data.currentStock) || 0;
-    const defaultBatch: MedicineBatch = {
+    const defaultBatch: LegacyMedicineBatch = {
       id: `bat-${Date.now()}`,
       batchNumber: `BT-${Math.floor(1000 + Math.random() * 9000)}`,
       expiryDate: new Date(Date.now() + 365 * 2 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
@@ -360,9 +360,9 @@ export const medicineRepository: IMedicineRepository = {
 
   async getExpiringBatches(
     daysThreshold = 90
-  ): Promise<{ medicine: Medicine; batch: MedicineBatch; daysRemaining: number }[]> {
+  ): Promise<{ medicine: Medicine; batch: LegacyMedicineBatch; daysRemaining: number }[]> {
     const medicines = getStoredMedicines();
-    const results: { medicine: Medicine; batch: MedicineBatch; daysRemaining: number }[] = [];
+    const results: { medicine: Medicine; batch: LegacyMedicineBatch; daysRemaining: number }[] = [];
 
     medicines.forEach((med) => {
       if (!med.isActive || !med.batches) return;
