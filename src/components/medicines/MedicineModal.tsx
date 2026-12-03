@@ -23,18 +23,7 @@ const medicineSchema = z.object({
   name: z.string().min(2, "Medicine name is required"),
   genericName: z.string().min(2, "Generic name is required"),
   strength: z.string().min(1, "Strength is required (e.g. 500mg, 20mg)"),
-  dosageForm: z.enum([
-    "Tablet",
-    "Capsule",
-    "Syrup",
-    "Suspension",
-    "Injection",
-    "Eye Drops",
-    "Cream",
-    "Inhaler",
-    "Chewable Tablet",
-    "Suppository",
-  ]),
+  dosageForm: z.string().min(1, "Dosage form is required"),
   manufacturer: z.string().min(2, "Manufacturer is required"),
   category: z.string().min(2, "Category is required"),
   sellingPrice: z.coerce.number().positive("Price must be greater than 0"),
@@ -45,7 +34,7 @@ const medicineSchema = z.object({
   isActive: z.boolean(),
 });
 
-type MedicineFormData = z.infer<typeof medicineSchema>;
+export type MedicineFormData = z.infer<typeof medicineSchema>;
 
 const zodFormResolver: Resolver<MedicineFormData> = async (values) => {
   const result = medicineSchema.safeParse(values);
@@ -146,8 +135,12 @@ export function MedicineModal({
   }, [initialData, mode, reset, isOpen]);
 
   const onFormSubmit = async (data: MedicineFormData) => {
-    await onSubmit(data);
-    onClose();
+    try {
+      await onSubmit(data);
+      onClose();
+    } catch {
+      return;
+    }
   };
 
   return (

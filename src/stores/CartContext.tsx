@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useMemo } from "react";
-import { CartItem, Medicine } from "@/types";
+import { CartItem, Medicine, DosageForm } from "@/types";
 import { getSellableStockCount, getEarliestDispensingBatch } from "@/lib/expiryUtils";
 
 interface CartContextType {
@@ -113,7 +113,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           name: medicine.name,
           genericName: medicine.genericName,
           strength: medicine.strength,
-          dosageForm: medicine.dosageForm,
+          dosageForm: medicine.dosageForm as DosageForm,
           unitPrice: medicine.sellingPrice,
           unit: medicine.unit,
           quantity: initialQty,

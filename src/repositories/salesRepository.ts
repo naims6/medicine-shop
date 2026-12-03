@@ -1,4 +1,4 @@
-import { Sale, DashboardMetrics, PaymentMethod, ExpiringBatchAlert } from "@/types";
+import { Sale, DashboardMetrics, PaymentMethod, ExpiringBatchAlert, DosageForm } from "@/types";
 import { initialSales } from "@/data/mockSales";
 import { medicineRepository } from "./medicineRepository";
 
@@ -367,7 +367,7 @@ export const salesRepository: ISalesRepository = {
         medicineId: item.medicine.id,
         medicineName: item.medicine.name,
         strength: item.medicine.strength,
-        dosageForm: item.medicine.dosageForm,
+        dosageForm: item.medicine.dosageForm as DosageForm,
         batchNumber: item.batch.batchNumber,
         expiryDate: item.batch.expiryDate,
         stock: item.batch.stock,
